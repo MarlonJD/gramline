@@ -7,6 +7,7 @@ public final class MessageDatabase {
     private var connection: OpaquePointer?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    public private(set) var reactionRevision: Int64 = 0
 
     public init(url: URL) throws {
         let directory = url.deletingLastPathComponent()
@@ -29,6 +30,8 @@ public final class MessageDatabase {
         try execute("CREATE TABLE IF NOT EXISTS read_watermarks (thread TEXT PRIMARY KEY, timestamp INTEGER NOT NULL)")
         try execute("CREATE TABLE IF NOT EXISTS attachment_drafts (thread TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         try execute("CREATE TABLE IF NOT EXISTS raven_views (thread TEXT NOT NULL, message TEXT NOT NULL, reserved_count INTEGER NOT NULL, PRIMARY KEY(thread,message))")
+        try execute("CREATE TABLE IF NOT EXISTS message_reactions (thread TEXT NOT NULL, message TEXT NOT NULL, sender TEXT NOT NULL, log TEXT NOT NULL, payload TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(thread,message,sender))")
+        try rows("SELECT COALESCE(MAX(revision),0) FROM message_reactions") { reactionRevision = sqlite3_column_int64($0, 0) }
         try recoverInterruptedSends()
     }
 
@@ -39,7 +42,15 @@ public final class MessageDatabase {
     }
 
     public func messages(in thread: String) throws -> [Message] {
-        try payloads("SELECT payload FROM messages WHERE thread=? ORDER BY timestamp, id", values: [.text(thread)], as: Message.self)
+        var reactions: [String: [MessageReaction]] = [:]
+        try rows("SELECT message,payload FROM message_reactions WHERE thread=? AND payload<>'' ORDER BY sender", [.text(thread)]) { statement in
+            reactions[columnText(statement, 0), default: []].append(try decoder.decode(MessageReaction.self, from: Data(columnText(statement, 1).utf8)))
+        }
+        return try payloads("SELECT payload FROM messages WHERE thread=? ORDER BY timestamp, id", values: [.text(thread)], as: Message.self).map { message in
+            var message = message
+            message.reactions = reactions[message.id] ?? []
+            return message
+        }
     }
 
     public func upsert(_ conversation: Conversation) throws {
@@ -59,11 +70,26 @@ public final class MessageDatabase {
 
     /// Reconciles optimistic sends with server echoes, including echo-before-response races.
     @discardableResult
-    public func upsert(_ messages: [Message]) throws -> Set<String> {
+    public func upsert(_ messages: [Message], reactionSnapshotRevision: Int64? = nil) throws -> Set<String> {
         var inserted: Set<String> = []
+        let revision = reactionSnapshotRevision ?? reactionRevision
         try transaction {
             for var message in messages {
                 guard !message.id.isEmpty, !message.threadID.isEmpty else { continue }
+                var isReactionLog = message.kind == "reaction_log"
+                try rows("SELECT 1 FROM message_reactions WHERE thread=? AND log=? LIMIT 1", [.text(message.threadID), .text(message.id)]) { _ in isReactionLog = true }
+                if isReactionLog {
+                    try removeReactionLog(message.id, thread: message.threadID)
+                    continue
+                }
+                if let reactions = message.reactions {
+                    try execute("DELETE FROM message_reactions WHERE thread=? AND message=? AND revision<=?", [.text(message.threadID), .text(message.id), .int(revision)])
+                    for reaction in reactions.sorted(by: { $0.timestamp < $1.timestamp }) where !reaction.senderID.isEmpty && !reaction.emoji.isEmpty {
+                        try saveReaction(reaction, thread: message.threadID, message: message.id, revision: revision)
+                    }
+                }
+                // Reaction state has its own identity and can arrive before the message.
+                message.reactions = nil
                 let old = try self.message(id: message.id)
                 if message.directMedia?.isRestricted == true, message.directMedia?.viewMode == old?.directMedia?.viewMode {
                     message.directMedia?.viewState = old?.directMedia?.viewState
@@ -109,7 +135,55 @@ public final class MessageDatabase {
         try execute("UPDATE messages SET payload=? WHERE id=?", [.text(try json(message)), .text(id)])
     }
 
-    public func deleteMessage(id: String) throws { try execute("DELETE FROM messages WHERE id=?", [.text(id)]) }
+    public func deleteMessage(id: String) throws {
+        try transaction {
+            try execute("DELETE FROM message_reactions WHERE message=?", [.text(id)])
+            try execute("DELETE FROM messages WHERE id=?", [.text(id)])
+        }
+    }
+
+    /// Returns false when a log-only removal cannot yet be matched to a target.
+    @discardableResult
+    public func applyReaction(_ update: ReactionUpdate) throws -> Bool {
+        guard !update.threadID.isEmpty else { return false }
+        var target = update.messageID
+        var reaction = update.reaction
+        if update.removed && (reaction.senderID.isEmpty || target.isEmpty) && !reaction.logMessageID.isEmpty {
+            try rows("SELECT message,sender FROM message_reactions WHERE thread=? AND log=? LIMIT 1", [.text(update.threadID), .text(reaction.logMessageID)]) { statement in
+                target = columnText(statement, 0); reaction.senderID = columnText(statement, 1)
+            }
+        }
+        guard !target.isEmpty, !reaction.senderID.isEmpty, update.removed || !reaction.emoji.isEmpty else { return false }
+        var currentLog = ""
+        var current: MessageReaction?
+        try rows("SELECT log,payload FROM message_reactions WHERE thread=? AND message=? AND sender=?", [.text(update.threadID), .text(target), .text(reaction.senderID)]) { statement in
+            currentLog = columnText(statement, 0)
+            let payload = columnText(statement, 1)
+            if !payload.isEmpty { current = try decoder.decode(MessageReaction.self, from: Data(payload.utf8)) }
+        }
+        // A delayed removal of the previous emoji must not erase its replacement.
+        if update.removed {
+            if !reaction.logMessageID.isEmpty && !currentLog.isEmpty && reaction.logMessageID != currentLog { return true }
+            if reaction.logMessageID.isEmpty && !reaction.emoji.isEmpty, let current, reaction.emoji != current.emoji { return true }
+        } else if let current, reaction.timestamp > 0 && current.timestamp > reaction.timestamp { return true }
+        if reaction.logMessageID.isEmpty { reaction.logMessageID = currentLog }
+        reactionRevision += 1
+        try transaction {
+            try saveReaction(reaction, thread: update.threadID, message: target, revision: reactionRevision, removed: update.removed)
+        }
+        return true
+    }
+
+    private func saveReaction(_ reaction: MessageReaction, thread: String, message: String, revision: Int64, removed: Bool = false) throws {
+        // Empty payloads retain removals until a subsequent history request confirms them.
+        try execute("INSERT INTO message_reactions VALUES (?,?,?,?,?,?) ON CONFLICT(thread,message,sender) DO UPDATE SET log=excluded.log,payload=excluded.payload,revision=excluded.revision WHERE message_reactions.revision<=excluded.revision",
+                    [.text(thread), .text(message), .text(reaction.senderID), .text(reaction.logMessageID), .text(removed ? "" : try json(reaction)), .int(revision)])
+        if !reaction.logMessageID.isEmpty && reaction.logMessageID != message { try removeReactionLog(reaction.logMessageID, thread: thread) }
+    }
+
+    private func removeReactionLog(_ id: String, thread: String) throws {
+        try execute("DELETE FROM messages WHERE thread=? AND id=?", [.text(thread), .text(id)])
+    }
 
     public func setRavenState(thread: String, message id: String, state: String) throws {
         guard ["opened", "replayed", "unavailable"].contains(state), var message = try message(id: id),
@@ -140,7 +214,7 @@ public final class MessageDatabase {
     }
     public func deleteConversation(id: String) throws {
         try transaction {
-            for table in ["messages", "sync_anchors", "drafts", "read_watermarks", "attachment_drafts", "raven_views"] { try execute("DELETE FROM \(table) WHERE thread=?", [.text(id)]) }
+            for table in ["messages", "sync_anchors", "drafts", "read_watermarks", "attachment_drafts", "raven_views", "message_reactions"] { try execute("DELETE FROM \(table) WHERE thread=?", [.text(id)]) }
             try execute("DELETE FROM conversations WHERE id=?", [.text(id)])
         }
     }

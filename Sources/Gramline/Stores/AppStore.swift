@@ -29,7 +29,7 @@ final class AppStore {
     var loginDiagnostic = ""
     var sharedMedia: SharedPostService?
     var ravenMedia: RavenMediaService?
-    var appearanceCache: SharedMediaCache?
+    var appearanceCache: DecodedImageCache?
 
     @ObservationIgnored private let core = CoreProcess()
     @ObservationIgnored private let keychain = SessionKeychain()
@@ -41,6 +41,7 @@ final class AppStore {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var syncTask: Task<Void, Never>?
+    @ObservationIgnored private var syncReactionRevision: Int64 = 0
     @ObservationIgnored private var restartAttempts = 0
     @ObservationIgnored private var loginGeneration = 0
     @ObservationIgnored private let network = NWPathMonitor()
@@ -130,6 +131,7 @@ final class AppStore {
     func refresh() async {
         guard account != nil, !isSyncing, state == "connected" else { return }
         isSyncing = true
+        syncReactionRevision = database?.reactionRevision ?? 0
         do {
             let anchors = try database?.anchors() ?? [:]
             _ = try await core.request("sync", .object(["anchors": try .encode(anchors)]))
@@ -137,14 +139,24 @@ final class AppStore {
     }
 
     func select(_ id: String?) async {
+        guard id != selectedID else { return }
         saveDraft()
-        selectedID = id; draft = ""; attachments = []; messages = []; hasOlderMessages = false
-        guard let id else { return }
+        guard let id else {
+            selectedID = nil; draft = ""; attachments = []; messages = []; hasOlderMessages = false
+            return
+        }
         do {
-            draft = try database?.draft(for: id) ?? ""
-            attachments = try database?.draftAttachments(for: id) ?? []
+            // Read the next conversation before replacing the visible selection.
+            // No empty message array is published between two populated chats.
+            let nextDraft = try database?.draft(for: id) ?? ""
+            let nextAttachments = try database?.draftAttachments(for: id) ?? []
+            let nextMessages = try database?.messages(in: id) ?? []
             if isViewingConversation { try database?.markViewed(id) }
-            try reload()
+            let nextConversations = try database?.conversations() ?? []
+            let unreadCount = try database?.unreadMessageCount() ?? 0
+            selectedID = id; draft = nextDraft; attachments = nextAttachments; messages = nextMessages
+            conversations = nextConversations
+            notifications.updateBadge(unreadCount: unreadCount)
             hasOlderMessages = hasMore[id] ?? true
             if state == "connected" { await loadHistory(id, older: false) }
         } catch { present(error) }
@@ -156,9 +168,10 @@ final class AppStore {
         guard !isLoadingHistory else { return }
         isLoadingHistory = true; defer { isLoadingHistory = false }
         do {
+            let reactionRevision = database?.reactionRevision ?? 0
             let response = try await core.request("history", .object(["threadID": .string(thread), "cursor": .string(older ? cursors[thread] ?? "" : "")]))
             let page = try response.decode(MessagePage.self)
-            try apply(page)
+            try apply(page, reactionSnapshotRevision: reactionRevision)
             cursors[thread] = page.cursor; hasMore[thread] = page.hasMore
             if selectedID == thread { hasOlderMessages = page.hasMore; if isViewingConversation { try database?.markViewed(thread) }; try reload() }
         } catch { present(error) }
@@ -314,7 +327,7 @@ final class AppStore {
             }
             attachmentStore = AttachmentStore(directory: directory.appending(path: "Attachments"))
             if let cache = appearanceCache { Task { await cache.clear() } }
-            appearanceCache = SharedMediaCache(directory: directory.appending(path: "Appearance"), byteLimit: 64_000_000)
+            appearanceCache = DecodedImageCache(files: SharedMediaCache(directory: directory.appending(path: "Appearance"), byteLimit: 64_000_000))
             sharedMedia?.close()
             sharedMedia = SharedPostService(directory: directory.appending(path: "SharedMedia")) { [weak self] post in
                 guard let self, self.account?.id == newAccount.id else { throw CoreError(code: "account", message: "Sign in to view this post.") }
@@ -353,7 +366,11 @@ final class AppStore {
                 state = data["state"].string ?? "offline"; statusMessage = data["message"].string ?? ""
                 if state == "login_required" { showLogin = true }
             case "conversation": try database?.upsert(data.decode(Conversation.self)); try reload()
-            case "messages": try apply(data.decode(MessagePage.self))
+            case "messages": try apply(data.decode(MessagePage.self), reactionSnapshotRevision: syncReactionRevision)
+            case "reaction":
+                let applied = try database?.applyReaction(data.decode(ReactionUpdate.self)) ?? false
+                try reload()
+                if !applied { scheduleSync() }
             case "message":
                 let message = try data.decode(Message.self)
                 let inserted = try database?.upsert([message]) ?? []
@@ -390,9 +407,9 @@ final class AppStore {
         } catch { present(error); state = "offline"; statusMessage = "Local storage or connection error"; throw error }
     }
 
-    private func apply(_ page: MessagePage) throws {
+    private func apply(_ page: MessagePage, reactionSnapshotRevision: Int64) throws {
         if let conversation = page.conversation { try database?.upsert(conversation) }
-        try database?.upsert(page.messages)
+        try database?.upsert(page.messages, reactionSnapshotRevision: reactionSnapshotRevision)
         if isViewingConversation, let selectedID { try database?.markViewed(selectedID) }
         try reload()
     }

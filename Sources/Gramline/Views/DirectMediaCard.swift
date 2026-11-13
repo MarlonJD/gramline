@@ -3,10 +3,12 @@ import SwiftUI
 
 struct DirectMediaCard: View {
     let media: DirectMedia
+    let messageID: String
     let service: SharedPostService
     let isOwn: Bool
     let open: () -> Void
-    @State private var preview: URL?
+    @State private var loadedPreview: CGImage?
+    private var preview: CGImage? { service.cachedPreview(for: media, messageID: messageID) ?? loadedPreview }
 
     var body: some View {
         if let restriction = media.restriction {
@@ -23,7 +25,7 @@ struct DirectMediaCard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10).fill(.quaternary)
-                        if let preview { LocalMediaImage(url: preview, maximumPixels: 720) }
+                        if let preview { Image(decorative: preview, scale: 1).resizable().scaledToFit() }
                         else { Image(systemName: "photo").font(.largeTitle).opacity(0.6) }
                         if media.kind == "video" {
                             Image(systemName: "play.circle.fill").font(.system(size: 44))
@@ -37,9 +39,8 @@ struct DirectMediaCard: View {
                     }
                 }
             }.buttonStyle(.plain).accessibilityLabel("View \(media.label.lowercased())")
-            .task(id: (media.items.first?.url ?? "") + (media.items.first?.previewURL ?? "")) {
-                preview = nil
-                do { let file = try await service.preview(for: media); try Task.checkCancellation(); preview = file }
+            .task(id: messageID + (media.items.first?.url ?? "") + (media.items.first?.previewURL ?? "")) {
+                do { let image = try await service.preview(for: media, messageID: messageID); try Task.checkCancellation(); loadedPreview = image }
                 catch { /* Opening the card can refresh an expired media address. */ }
             }
         }

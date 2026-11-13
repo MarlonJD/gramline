@@ -5,7 +5,8 @@ struct SharedPostCard: View {
     let post: SharedPost
     let service: SharedPostService
     let open: () -> Void
-    @State private var preview: URL?
+    @State private var loadedPreview: CGImage?
+    private var preview: CGImage? { service.cachedPreview(for: post) ?? loadedPreview }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -13,7 +14,7 @@ struct SharedPostCard: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10).fill(.quaternary)
                     if let preview {
-                        LocalMediaImage(url: preview, maximumPixels: 720)
+                        Image(decorative: preview, scale: 1).resizable().scaledToFit()
                     } else {
                         Image(systemName: post.kind == "reel" ? "film" : "photo.on.rectangle")
                             .font(.largeTitle).foregroundStyle(.secondary)
@@ -38,11 +39,10 @@ struct SharedPostCard: View {
             if let url = post.instagramURL { Link("Open in Instagram", destination: url).font(.caption) }
         }
         .frame(width: 300, alignment: .leading)
-        .task(id: post.previewURL + post.url) {
-            preview = nil
+        .task(id: post.previewURL + post.url + post.selectedItemID) {
             do {
-                let file = try await service.preview(for: post)
-                try Task.checkCancellation(); preview = file
+                let image = try await service.preview(for: post)
+                try Task.checkCancellation(); loadedPreview = image
             } catch { /* The card remains actionable when its thumbnail is unavailable. */ }
         }
     }

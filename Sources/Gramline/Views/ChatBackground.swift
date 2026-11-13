@@ -1,6 +1,5 @@
 import AppKit
 import DMCore
-import ImageIO
 import SwiftUI
 
 extension Color {
@@ -34,29 +33,30 @@ extension ThemePalette {
 
 struct ChatBackground: View {
     let palette: ThemePalette?
-    let cache: SharedMediaCache?
-    @State private var image: NSImage?
+    let cache: DecodedImageCache?
+    @State private var loadedImage: CGImage?
+    private var remote: URL? { palette?.backgroundURL.flatMap(URL.init(string:)) }
+    private var image: CGImage? {
+        guard let remote else { return nil }
+        return cache?.cachedImage(for: remote, maximumPixels: 2048) ?? loadedImage
+    }
     var body: some View {
         GeometryReader { geometry in
             ZStack {
                 palette?.background ?? .clear
                 if let image {
-                    Image(nsImage: image).resizable().scaledToFill()
+                    Image(decorative: image, scale: 1).resizable().scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height).clipped()
                 }
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
-        .task(id: palette?.backgroundURL) {
-            image = nil
-            guard let cache, let address = palette?.backgroundURL, let remote = URL(string: address) else { return }
+        .task(id: remote) {
+            guard let cache, let remote else { loadedImage = nil; return }
             do {
-                let file = try await cache.file(for: remote, kind: .image)
+                let image = try await cache.image(for: remote, maximumPixels: 2048)
                 try Task.checkCancellation()
-                let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 2048]
-                if let source = CGImageSourceCreateWithURL(file as CFURL, nil), let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-                    image = NSImage(cgImage: thumbnail, size: .zero)
-                }
-            } catch { /* The server's background color remains while its image is unavailable. */ }
+                loadedImage = image
+            } catch { /* Keep the displayed wallpaper while its replacement is unavailable. */ }
         }
     }
 }

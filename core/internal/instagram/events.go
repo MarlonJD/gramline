@@ -43,6 +43,10 @@ func (b *Backend) event(ctx context.Context, event slidetypes.ClientEvent) error
 			if d.Message != nil {
 				return b.sink.Emit("message", convertMessage(d.Message, e.ThreadIGID, b.ownID()))
 			}
+		case *slidetypes.CreateReactionEvent:
+			return b.sink.Emit("reaction", ReactionUpdate{ThreadID: e.ThreadIGID, MessageID: d.MessageID, Reaction: convertReaction(&d.Reaction)})
+		case *slidetypes.DeleteReactionEvent:
+			return b.sink.Emit("reaction", ReactionUpdate{ThreadID: e.ThreadIGID, MessageID: d.MessageID, Reaction: convertReaction(&d.Reaction), Removed: true})
 		case *slidetypes.EditMessageEvent:
 			return b.sink.Emit("message_edit", map[string]string{"id": d.MessageID, "threadID": e.ThreadIGID, "text": d.TextBody})
 		case *slidetypes.DeleteMessageEvent:

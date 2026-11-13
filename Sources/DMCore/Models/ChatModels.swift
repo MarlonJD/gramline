@@ -45,6 +45,7 @@ public struct Message: Codable, Identifiable, Sendable, Equatable {
     public var attachment: MessageAttachment?
     public var sharedPost: SharedPost?
     public var directMedia: DirectMedia?
+    public var reactions: [MessageReaction]?
     public var date: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }
     public init(id: String, threadID: String, clientID: String = "", senderID: String = "", senderName: String = "", text: String, timestamp: Int64, isOwn: Bool = false, status: DeliveryStatus = .sent, kind: String = "text", attachment: MessageAttachment? = nil, sharedPost: SharedPost? = nil) {
         self.id = id; self.threadID = threadID; self.clientID = clientID; self.senderID = senderID; self.senderName = senderName

@@ -56,6 +56,7 @@ type Message struct {
 	Attachment  *Attachment  `json:"attachment,omitempty"`
 	SharedPost  *SharedPost  `json:"sharedPost,omitempty"`
 	DirectMedia *DirectMedia `json:"directMedia,omitempty"`
+	Reactions   []Reaction   `json:"reactions"`
 }
 
 type Attachment struct {
@@ -115,8 +116,20 @@ func convertMessage(m *slidetypes.Message, thread, ownID string) Message {
 			text += " · " + post.Author
 		}
 	}
+	if content, ok := m.Content.Content.(*slidetypes.MessageContentAdminText); ok && content.IsReactionActionLog {
+		kind = "reaction_log"
+		text = m.IGDSnippet
+		if text == "" {
+			for _, fragment := range content.TextFragments {
+				text += fragment.Plaintext
+			}
+		}
+		if strings.TrimSpace(text) == "" {
+			text = "Reacted to a message"
+		}
+	}
 	return Message{ID: id, ThreadID: thread, ClientID: m.OfflineThreadingID, SenderID: sender,
-		SenderName: name, Text: text, Timestamp: m.TimestampMS.UnixMilli(), IsOwn: sender == ownID, Status: "sent", Kind: kind, SharedPost: post, DirectMedia: media}
+		SenderName: name, Text: text, Timestamp: m.TimestampMS.UnixMilli(), IsOwn: sender == ownID, Status: "sent", Kind: kind, SharedPost: post, DirectMedia: media, Reactions: convertReactions(m.Reactions)}
 }
 
 func convertThread(t *slidetypes.ThreadInfo, ownID string) Conversation {
@@ -179,7 +192,13 @@ func convertPage(messages *slidetypes.SlideMessages, thread, ownID string) Page 
 	p.HasMore = messages.PageInfo.HasNextPage
 	for _, edge := range messages.Edges {
 		if edge.Node != nil {
-			p.Messages = append(p.Messages, convertMessage(edge.Node, thread, ownID))
+			message := convertMessage(edge.Node, thread, ownID)
+			// History is an authoritative snapshot, including no reactions.
+			// Live messages and send acknowledgements may omit this field.
+			if message.Reactions == nil {
+				message.Reactions = []Reaction{}
+			}
+			p.Messages = append(p.Messages, message)
 		}
 	}
 	return p

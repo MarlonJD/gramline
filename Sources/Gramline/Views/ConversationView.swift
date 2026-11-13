@@ -49,7 +49,6 @@ struct ConversationView: View {
                     }.padding(24)
                 }
                 .defaultScrollAnchor(.bottom)
-                .onChange(of: store.selectedID) { _, _ in proxy.scrollTo("bottom", anchor: .bottom) }
                 .onChange(of: store.messages.last?.id) { _, _ in if !store.isLoadingHistory { withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("bottom", anchor: .bottom) } } }
             }
             .background { ChatBackground(palette: palette, cache: store.appearanceCache) }
@@ -61,7 +60,7 @@ struct ConversationView: View {
             else if message.directMedia?.isRestricted == true, let service = store.ravenMedia { RavenMediaViewer(message: message, service: service) }
             else if message.directMedia != nil, let service = store.sharedMedia { DirectMediaViewer(message: message, service: service) }
         }
-        .onChange(of: store.selectedID) { _, _ in viewedMessage = nil; store.sharedMedia?.stopPlayback() }
+        .onDisappear { viewedMessage = nil; store.sharedMedia?.stopPlayback() }
     }
 }
 
@@ -78,17 +77,23 @@ struct MessageBubble: View {
             if message.isOwn { Spacer(minLength: 80) }
             VStack(alignment: message.isOwn ? .trailing : .leading, spacing: 5) {
                 if showsSender && !message.isOwn && !message.senderName.isEmpty { Text(message.senderName).font(.caption2).foregroundStyle(palette?.incomingText?.opacity(0.7) ?? .secondary) }
-                Group {
-                    if let post = message.sharedPost, let sharedMedia { SharedPostCard(post: post, service: sharedMedia, open: openPost) }
-                    else if let attachment = message.attachment { AttachmentView(attachment: attachment) }
-                    else if let media = message.directMedia, let sharedMedia { DirectMediaCard(media: media, service: sharedMedia, isOwn: message.isOwn, open: openPost) }
-                    else { Text(message.text).textSelection(.enabled) }
-                }
+                VStack(alignment: message.isOwn ? .leading : .trailing, spacing: -6) {
+                    Group {
+                        if let post = message.sharedPost, let sharedMedia { SharedPostCard(post: post, service: sharedMedia, open: openPost) }
+                        else if let attachment = message.attachment { AttachmentView(attachment: attachment) }
+                        else if let media = message.directMedia, let sharedMedia { DirectMediaCard(media: media, messageID: message.id, service: sharedMedia, isOwn: message.isOwn, open: openPost) }
+                        else { Text(message.text).textSelection(.enabled) }
+                    }
                     .font(.body).textSelection(.enabled).padding(.horizontal, 14).padding(.vertical, 10)
                     .foregroundStyle(message.isOwn ? palette?.outgoingText ?? .primary : palette?.incomingText ?? .primary)
                     .background(bubbleFill, in: RoundedRectangle(cornerRadius: 16))
-                    .frame(maxWidth: 490, alignment: message.isOwn ? .trailing : .leading)
-                    .help(message.date.formatted(date: .abbreviated, time: .standard))
+                    if hasReactions {
+                        ReactionBadge(reactions: message.reactions ?? [], palette: palette)
+                            .padding(.horizontal, 8)
+                    }
+                }
+                .frame(maxWidth: 490, alignment: message.isOwn ? .trailing : .leading)
+                .help(message.date.formatted(date: .abbreviated, time: .standard))
                 if message.isOwn && (message.status != .sent || showsSentStatus) {
                     Label(statusText, systemImage: statusIcon)
                         .font(.caption2).foregroundStyle(message.status == .unknown || message.status == .failed ? .orange : palette?.incomingText?.opacity(0.7) ?? .secondary)
@@ -103,6 +108,7 @@ struct MessageBubble: View {
             if !message.isOwn { Spacer(minLength: 80) }
         }
     }
+    private var hasReactions: Bool { message.reactions?.isEmpty == false }
     private var bubbleFill: AnyShapeStyle {
         if message.isOwn, let colors = palette?.outgoing, !colors.isEmpty {
             return AnyShapeStyle(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))

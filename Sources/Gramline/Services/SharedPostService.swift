@@ -1,4 +1,5 @@
 import AVKit
+import CoreGraphics
 import DMCore
 import Foundation
 
@@ -7,6 +8,7 @@ final class SharedPostService {
     typealias Resolve = @MainActor (SharedPost) async throws -> SharedPostContent
     typealias ResolveMessage = @MainActor (Message) async throws -> DirectMedia
     private let cache: SharedMediaCache
+    private let previews: DecodedImageCache
     private let resolve: Resolve
     private let resolveMessage: ResolveMessage
     private var results: [String: (Date, SharedPostContent)] = [:]
@@ -14,7 +16,9 @@ final class SharedPostService {
     private weak var activePlayer: AVPlayer?
 
     init(directory: URL, resolve: @escaping Resolve, resolveMessage: @escaping ResolveMessage) {
-        cache = SharedMediaCache(directory: directory); self.resolve = resolve; self.resolveMessage = resolveMessage
+        let cache = SharedMediaCache(directory: directory)
+        self.cache = cache; previews = DecodedImageCache(files: cache)
+        self.resolve = resolve; self.resolveMessage = resolveMessage
     }
 
     func content(for post: SharedPost, refresh: Bool = false) async throws -> SharedPostContent {
@@ -31,7 +35,19 @@ final class SharedPostService {
         return content
     }
 
-    func preview(for post: SharedPost) async throws -> URL {
+    func cachedPreview(for post: SharedPost) -> CGImage? {
+        previews.cachedImage(for: previewKey(for: post), maximumPixels: 720)
+    }
+
+    func preview(for post: SharedPost) async throws -> CGImage {
+        try await previews.image(for: previewKey(for: post), maximumPixels: 720) {
+            try await previewFile(for: post)
+        }
+    }
+
+    private func previewKey(for post: SharedPost) -> String { "post:\(post.url):\(post.selectedItemID)" }
+
+    private func previewFile(for post: SharedPost) async throws -> URL {
         if let remote = URL(string: post.previewURL), SharedMediaCache.isAllowed(remote) {
             do { return try await cache.file(for: remote, kind: .image) }
             catch { try Task.checkCancellation() }
@@ -61,11 +77,18 @@ final class SharedPostService {
         return try await cache.file(for: remote, kind: item.kind == "video" ? .video : .image)
     }
 
-    func preview(for media: DirectMedia) async throws -> URL {
+    func cachedPreview(for media: DirectMedia, messageID: String) -> CGImage? {
+        guard !media.isRestricted, let item = media.items.first else { return nil }
+        return previews.cachedImage(for: "message:\(messageID):\(item.id)", maximumPixels: 720)
+    }
+
+    func preview(for media: DirectMedia, messageID: String) async throws -> CGImage {
         guard !media.isRestricted, let item = media.items.first else { throw unavailable() }
         let address = item.previewURL.isEmpty && item.kind == "image" ? item.url : item.previewURL
         guard !address.isEmpty, let remote = URL(string: address) else { throw unavailable() }
-        return try await cache.file(for: remote, kind: .image)
+        return try await previews.image(for: "message:\(messageID):\(item.id)", maximumPixels: 720) {
+            try await cache.file(for: remote, kind: .image)
+        }
     }
 
     func media(for message: Message, index: Int, refresh: Bool) async throws -> (URL, String) {
@@ -90,7 +113,7 @@ final class SharedPostService {
     func close() {
         stopPlayback()
         requests.values.forEach { $0.cancel() }; requests.removeAll(); results.removeAll()
-        Task { await cache.clear() }
+        Task { await previews.clear() }
     }
     private func unavailable() -> CoreError { CoreError(code: "media_unavailable", message: "This media is unavailable. Open the post in Instagram.") }
 }

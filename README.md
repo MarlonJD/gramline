@@ -25,6 +25,7 @@ This is an independent development preview, not an official Instagram or Meta ap
 | | |
 | --- | --- |
 | **Conversations** | Search your existing inbox, receive live messages, load older history and keep drafts between launches. |
+| **Message reactions** | See emoji reactions beneath the original message, photo or Reel, including live changes and removals. |
 | **Native composition** | Return sends; Shift+Return adds a line. The editor grows to three visible lines and supports native selection, undo and text input. |
 | **Photos and files** | Paste images or copied Finder files with ⌘V, or use the attachment picker. Review attachments before sending. |
 | **Posts and Reels** | Open shared posts, browse photo albums and play videos with native playback controls, sound and seeking. |
@@ -78,7 +79,7 @@ Consecutive messages are grouped. A time separator appears after a five-minute g
 ## Current limits
 
 - Disappearing media respects Instagram's viewing count and expiry. Opening sends a visual receipt to Instagram. Replay is implemented inside the current viewer when Instagram permits it; closing discards the temporary content. An uncertain receipt is never automatically retried. Real-account photo opening is verified. The final in-viewer replay and disappearing-video playback have not yet been verified against a real account; see the [verification record](docs/verification.md).
-- Incoming general files, voice messages, stories, reactions, calls, creating new conversations and sending read receipts to Instagram are not implemented. Outgoing files are supported; this does not imply every incoming attachment type has a viewer.
+- Incoming general files, voice messages, stories, calls, sending reactions, creating new conversations and sending read receipts to Instagram are not implemented. Outgoing files are supported; this does not imply every incoming attachment type has a viewer.
 - Posts must be accessible to the signed-in account. Deleted or unavailable content may fail to load. This app does not provide a feed or Explore page.
 - The connection uses unofficial Instagram APIs. Server changes can require client updates. Device-notification login approval and real-account recovery after an offline gap have not been fully verified.
 

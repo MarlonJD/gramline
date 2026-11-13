@@ -24,11 +24,19 @@ The socket emits live deltas and handles transient reconnects. Each connection s
 
 The first mailbox snapshot establishes each new conversation's baseline and stores any preview messages already included in that response. Opening a conversation fetches its message page; older history is loaded on demand. Unchanged conversations do not fetch history again. Synchronization runs as one background job so sends and selected-conversation history requests remain available. The job captures its client and account, uses a ten-minute deadline, and is cancelled and joined before replacing the client. Swift remains the only database writer. A `sync_finished` event reports completion or a safe error.
 
+The conversation detail view is keyed by conversation ID. Switching chats creates a fresh scroll view and lazy message layout at the bottom, instead of carrying measured heights and offsets between different histories. The store reads the next conversation's cached messages and drafts before publishing the selection; selecting the current conversation again is a no-op. Leaving the detail view dismisses its media sheet and stops playback.
+
 ## Composer and unread messages
 
 Return submits the draft. A narrow `NSTextView` representable handles native paste, selection, undo and IME composition while SwiftUI owns the bound text. Shift+Return inserts a newline; the scroll viewport grows from one to three visible lines, then scrolls internally. Plain text retains native paste behavior. Explicit paste actions recognize copied file URLs before bitmap data, avoiding accidental attachment of Finder icons.
 
 The message timeline groups adjacent messages from the same sender with compact spacing and one sender label. A date/time separator starts the visible history, a new local calendar day, or a gap of at least five minutes. Exact timestamps remain available as bubble tooltips. Routine `Sent` labels appear only on the final outgoing message; pending, failed and uncertain delivery states remain individually visible.
+
+## Message reactions
+
+The Go normalizer preserves per-message reaction snapshots and emits dedicated create/remove updates from Slide deltas. Reaction action logs are identified by the upstream flag and retained only as conversation preview text. Swift deletes their former attachment placeholders when those exact log identities are encountered again; unrelated unsupported attachments remain visible.
+
+SQLite stores reactions by conversation, target message and sender, including the action-log identity needed for log-only removals. This handles updates arriving before the target message, repeated events and emoji replacement without adding messages or unread counts. Removals retain a tombstone until a later history snapshot. A revision captured when history or inbox synchronization starts protects live updates received during the request. The UI groups emojis into a compact capsule beneath the target bubble and shows a count when multiple people reacted. Sending reactions is not implemented.
 
 ## Attachments
 
@@ -48,7 +56,7 @@ The normalizer uses Instagram's thread image for group identity and the other pa
 
 History requests enable `IGDEnableOffMsysChatThemesQE` on the existing `IGDThreadDetailQuery`. A small typed dependency extension decodes the observed `theme_data` schema. The app normalizes normal/dark ARGB palettes and allowed background CDN assets. SwiftUI selects the matching macOS color scheme and renders the actual wallpaper behind the scrolling message list, using matching message, header and composer colors. Native text-editor text and caret colors follow the composer palette.
 
-Appearance metadata lives in the conversation's SQLite payload. A mailbox snapshot that did not request themes preserves the known theme; an explicit theme-loaded detail with no theme resets to the default. Images use a separate bounded 64 MB account cache and clear on sign-out. Missing images retain initials or the server's background color. No synthetic theme is substituted and no remote appearance mutation is sent.
+Appearance metadata lives in the conversation's SQLite payload. A mailbox snapshot that did not request themes preserves the known theme; an explicit theme-loaded detail with no theme resets to the default. Images use a separate bounded 64 MB account disk cache. Decoded wallpapers and avatars use `DecodedImageCache`, an account-scoped `NSCache` with a 64 MB cost limit and 24-hour entry lifetime; both caches clear on sign-out. Image decoding runs off the main actor, and cached images are available synchronously on the first render when revisiting a conversation. A refreshed image address keeps the displayed image until its replacement is ready. The entire detail view belongs to the conversation, so another conversation cannot inherit its image or scroll state. Images that have never loaded retain initials or the server's background color. No synthetic theme is substituted and no remote appearance mutation is sent.
 
 ## Shared posts and Reels
 
@@ -56,7 +64,9 @@ The Go adapter preserves XMA post/Reel identity, canonical Instagram links, capt
 
 Swift stores the stable share metadata in the message payload. `SharedPostService` deduplicates metadata lookups and caches results for five minutes. `SharedMediaCache` downloads only allowed HTTPS Instagram CDN URLs using an ephemeral URL session without cookies or credential storage. Redirects are checked against the same domain restrictions. Size limits are enforced during transfer and again before committing a private file. Four download slots bound concurrency; media transfers do not block the helper's command dispatcher. Retained files are capped at 512 MB with 24-hour age eviction on access, and sign-out cancels work and clears the account's disposable media cache.
 
-Cards load only cover images. Clicking opens a single sheet with a large image or an `AVPlayerView` wrapped in a small `NSViewRepresentable`. SwiftUI owns presentation, album selection and the player lifetime; AVKit owns native playback controls. The account service pauses the previously active player before starting another, and selection changes or dismissal stop playback. A stale CDN response triggers one metadata refresh using the stable post ID. Unavailable content retains a direct Instagram link and explicit retry action.
+Cards load only cover images. The account service keeps a separate 64 MB decoded-preview cache using `DecodedImageCache` and the existing shared-media disk cache. Post previews use the canonical post URL and selected carousel item as identity; ordinary direct media uses message and item IDs. Recreated cards read the decoded image synchronously, without first clearing it or decoding a disk file in a later view task. Signed CDN-address changes do not discard the image. Restricted disappearing media never uses this preview cache.
+
+Clicking opens a single sheet with a large image or an `AVPlayerView` wrapped in a small `NSViewRepresentable`. SwiftUI owns presentation, album selection and the player lifetime; AVKit owns native playback controls. The account service pauses the previously active player before starting another, and selection changes or dismissal stop playback. A stale CDN response triggers one metadata refresh using the stable post ID. Unavailable content retains a direct Instagram link and explicit retry action.
 
 The native view avoids a crash observed in the operating system's `_AVKit_SwiftUI` metadata initialization when using SwiftUI `VideoPlayer`. No alternate player path is retained.
 

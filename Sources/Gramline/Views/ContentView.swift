@@ -25,6 +25,7 @@ struct ContentView: View {
                     LoginView(store: store)
                 } else if let conversation = store.selectedConversation {
                     ConversationView(store: store, conversation: conversation)
+                        .id(conversation.id)
                 } else {
                     ContentUnavailableView {
                         Label("Your conversations, here.", systemImage: "bubble.left.and.bubble.right")

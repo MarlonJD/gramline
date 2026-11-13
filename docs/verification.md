@@ -2,6 +2,36 @@
 
 Date: 2026-11-06. Status: local development build; real-account OTP login, inbox loading, saved-session restoration and shared Reel playback verified. Photo/album opening is user-confirmed. Real conversation traffic is visible; offline-gap recovery remains unverified against the account.
 
+## Conversation switching and media preview first frames — 2026-11-14
+
+Status: verified locally with unit tests, offline production-card rendering and repeated switching in the authenticated window.
+
+- Reproduced the blank timeline after revisiting a conversation. The local database still held 363 messages for that conversation while the visible lazy list had no rendered message elements. The detail view now has conversation-scoped identity, so scroll offsets and measured row heights are not reused across different histories. The next conversation's cached content is read before changing selection, and clicking the selected conversation does not clear and reload its message array.
+- Reused the decoded-image cache for post/Reel and ordinary direct-media previews, renaming it to `DecodedImageCache`. Cards synchronously use decoded images keyed by stable media identity, including the selected carousel child or target message/item. They no longer reset their preview to nil or wait for `LocalMediaImage` to decode a disk file on each visit. Appearance and media previews have separate account-scoped 64 MB memory budgets. Restricted disappearing media is excluded.
+- Passed all 39 Swift tests, the application Go tests with the race detector, directly used Bloks/HTTP client tests and packaged-helper smoke test. The additional decoded-cache regression covers synchronous reuse by stable identity, unchanged images despite a new file-loader closure, separate child/account identities and clearing.
+- Rendered the production `SharedPostCard` and `DirectMediaCard` offline with generated local images. All 40 freshly created card first frames contained the expected image pixels, including changing signed CDN URLs and alternating carousel children. Separate message IDs did not reuse an attachment-index preview; a restricted card did not read or render a previously cached ordinary preview. This check used no Instagram connection.
+- Rebuilt, ad hoc signed, verified and relaunched `dist/Gramline.app`. After scrolling the reported conversation, performed ten successive selections among four real conversations, returning to the reported conversation three times. Every selection exposed visible message elements; each return showed the latest Reel and laughing reaction. The final screenshot showed loaded thumbnails and `Connected`. These settled-window checks complement the separate first-frame rendering check.
+
+## Message reactions — 2026-11-14
+
+Status: verified locally with automated tests and the authenticated application window. Live add/remove transitions were exercised with fixtures; no reaction or message was sent to another person during verification.
+
+- Added three Go regression tests covering reaction snapshots, exact string identifiers, empty versus absent reaction state, action-log classification, conversation previews, live creation and log-only removal.
+- Passed all 38 Swift tests. The six new reaction tests cover persistence, duplicate events, replacement by the same sender, multiple participants, log-only removal after reopening the database, updates before the target message, stale history racing with additions/removals, and removal of only confirmed reaction placeholders. The initial sandboxed attachment test could not resolve macOS file types; the full suite passed with normal Launch Services access.
+- Passed the application Go tests with the race detector, the directly used Bloks/HTTP client tests, and the freshly packaged helper smoke test.
+- Built, ad hoc signed, verified and relaunched `dist/Gramline.app` through `./script/build_and_run.sh --verify`. In the reported conversation, the existing laughing reaction appeared beneath the correct Reel and both erroneous attachment bubbles were gone. The sidebar displayed the reaction preview. No remote message, reaction, theme change or viewing receipt was sent.
+- Visual inspection caught an empty timeline during this work. After relaunch, the authenticated window displayed the Reel, reaction badge and surrounding messages correctly, but this did not establish that repeated conversation switching was fixed. The later switching regression is documented separately above.
+
+## Conversation appearance transitions — 2026-11-12
+
+Status: verified locally with automated tests and offline rendering; live window-switching verification not run because the Mac was locked.
+
+- Inspected the supplied recording frame by frame. Conversation switches briefly replaced wallpapers and header avatars with their placeholders; a subsequent image-address refresh could blank the wallpaper again.
+- Added an account-scoped decoded-image cache. Revisiting a cached theme now draws its wallpaper and avatar on the first render. Image-address refreshes keep the displayed image until a replacement is decoded, and conversation/account identities separate retained view state.
+- Passed all 32 Swift tests, including new checks for synchronous image reuse, separate thumbnail sizes, cancelled replacement loads and clearing during an in-flight load. The repository's Go tests with the race detector and packaged-helper smoke test also passed.
+- Rendered the production `ChatBackground` and `AvatarView` with generated local fixtures, without an Instagram connection. Twenty alternating wallpaper first frames and twenty avatar first frames matched the expected images. Default-theme and cold-cache background colors also passed. Color comparisons used rendered references to account for macOS color conversion.
+- Built, ad hoc signed, verified and relaunched `dist/Gramline.app` through `./script/build_and_run.sh --verify`. The app process was present. No temporary render, test-runner or browser processes remained. Live connection state and the transition in the authenticated window were not inspected while the screen was locked.
+
 ## Verified locally
 
 - Built the SwiftPM executable and bundled Go helper on Apple Silicon with Swift 6.4.2 and Go 1.27.1.

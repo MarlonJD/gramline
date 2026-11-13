@@ -26,7 +26,11 @@ Responses echo request IDs and use `type: response`. Failures contain `error: {c
 | `logout` | Empty object | Stops the connection; Swift removes Keychain state |
 | `shutdown` | Empty object | Acknowledges and exits |
 
-Events include `account`, `connection`, `conversation`, `messages`, `message`, `message_edit`, `message_delete`, `conversation_delete`, `read_receipt`, `thread_synced`, `sync_required`, `sync_finished`, `reconnect_required`, `session` and `login_diagnostic`.
+Events include `account`, `connection`, `conversation`, `messages`, `message`, `reaction`, `message_edit`, `message_delete`, `conversation_delete`, `read_receipt`, `thread_synced`, `sync_required`, `sync_finished`, `reconnect_required`, `session` and `login_diagnostic`.
+
+Messages may carry a `reactions` snapshot. Each reaction contains string `senderID`, `emoji`, integer-millisecond `timestamp`, and string `logMessageID`. History sends an explicit array, including `[]` to clear reactions; a null or absent array in a live message or send acknowledgement leaves reaction state unchanged. `kind: reaction_log` identifies an Instagram reaction action log that Swift removes from local message history instead of displaying as an attachment. The log text remains useful for the conversation preview.
+
+The `reaction` event contains `threadID`, `messageID`, a `reaction` object and Boolean `removed`. A removal may supply only `reaction.logMessageID`; Swift resolves the original message and sender from the saved mapping. Live changes are persisted independently of message arrival and do not create message bubbles or increment the unread-message count. History requests capture a local reaction revision so their responses cannot overwrite changes received while they were in flight.
 
 `read_receipt` contains `threadID` and an integer-millisecond `timestamp`. It represents the viewer reading through that timestamp on another device. Swift merges it monotonically with the local watermark and immediately updates the badge. Receipts from other participants do not produce this event.
 
